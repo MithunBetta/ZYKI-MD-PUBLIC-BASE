@@ -4,11 +4,14 @@ import readline from 'node:readline';
 import express from 'express';
 import pino from 'pino';
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import { config } from './config.js';
+import { prepareSession } from './lib/session.js';
 import { store } from './lib/store.js';
 import { loadCommands } from './lib/loader.js';
 
@@ -23,6 +26,63 @@ for (const cmd of commands) {
 let sock = null;
 let connected = false;
 let pairingCode = null;
+let pairingNumber = config.phoneNumber || '';
+let pairingRequested = false;
+let pairingAttempts = 0;
+let qrReady = false;
+let restarting = false;
+let codeWaiters = [];
+
+const formatCode = (code) => (code && code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code);
+
+function validNumber(number) {
+  // Digits only, full international format with country code
+  // (e.g. 9477XXXXXXX). No +, spaces, or leading 0.
+  return /^\d{10,15}$/.test(number) && !number.startsWith('0');
+}
+
+// Request the pairing code ONLY once the socket is truly ready
+// (the qr event). Asking earlier — e.g. after a fixed delay —
+// gives a code WhatsApp never registered, so entering it on
+// the phone does nothing. Each extra request also overwrites
+// creds.pairingCode and invalidates the previous code.
+async function maybeRequestPairingCode() {
+  if (!qrReady || pairingRequested || connected) return;
+  if (!pairingNumber) return; // website / terminal will supply it
+  if (!validNumber(pairingNumber)) {
+    console.log('❌ Phone number must be digits only with country code, e.g. 9477XXXXXXX');
+    return;
+  }
+  pairingRequested = true;
+  pairingAttempts += 1;
+  try {
+    // No custom code: WhatsApp/Baileys generates the standard
+    // 8-character alphanumeric code (letters + digits).
+    pairingCode = await sock.requestPairingCode(pairingNumber);
+    console.log(`\n🔑 Pairing code: ${formatCode(pairingCode)}`);
+    console.log('WhatsApp > Settings > Linked devices > Link with phone number instead\n');
+    codeWaiters.splice(0).forEach((w) => w.resolve(pairingCode));
+  } catch (err) {
+    console.log(`⚠️ Pairing attempt ${pairingAttempts}/3 failed: ${err.message}`);
+    if (pairingAttempts >= 3) {
+      codeWaiters.splice(0).forEach((w) => w.reject(err));
+    } else {
+      pairingRequested = false; // retry on the next qr event
+    }
+  }
+}
+
+function waitForCode(timeoutMs = 30000) {
+  if (pairingCode) return Promise.resolve(pairingCode);
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject };
+    codeWaiters.push(waiter);
+    setTimeout(() => {
+      codeWaiters = codeWaiters.filter((w) => w !== waiter);
+      reject(new Error('Timed out waiting for WhatsApp. Try again.'));
+    }, timeoutMs);
+  });
+}
 
 const digits = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
 const isOwner = (jid) => config.ownerNumbers.includes(digits(jid)) || digits(jid) === digits(sock?.user?.id);
@@ -116,27 +176,40 @@ async function askNumber() {
 }
 
 async function start() {
-  const { state, saveCreds } = await useMultiFileAuthState('sessions');
-  const { version } = await fetchLatestBaileysVersion();
+  const { state, saveCreds } = await useMultiFileAuthState(prepareSession(config));
+  const needsPairing = !state.creds.registered;
+  // Current WA Web build — a retired build is refused with 405
+  // and pairing fails for every number.
+  let version;
+  try {
+    ({ version } = await fetchLatestWaWebVersion());
+  } catch {
+    ({ version } = await fetchLatestBaileysVersion());
+  }
   sock = makeWASocket({
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: ['Ubuntu', 'Chrome', '20.0.04'],
+    printQRInTerminal: false,
+    browser: Browsers.ubuntu('Chrome'), // valid browser string — needed for pairing codes
   });
+  restarting = false;
+  qrReady = false;
+  pairingRequested = false;
 
-  if (!sock.authState.creds.registered) {
-    const number = await askNumber();
-    if (number) {
-      await new Promise((r) => setTimeout(r, 3000));
-      pairingCode = await sock.requestPairingCode(number);
-      console.log(`\n🔑 Pairing code: ${pairingCode}`);
-      console.log('WhatsApp > Settings > Linked devices > Link with phone number instead\n');
-    }
+  // Register BEFORE any pairing request so pairingCode/me are saved.
+  sock.ev.on('creds.update', saveCreds);
+
+  if (needsPairing && !pairingNumber && process.stdin.isTTY) {
+    pairingNumber = await askNumber();
+    maybeRequestPairingCode();
   }
 
-  sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (qr && needsPairing) {
+      qrReady = true;
+      await maybeRequestPairingCode();
+    }
     if (connection === 'open') {
       connected = true;
       pairingCode = null;
@@ -146,11 +219,28 @@ async function start() {
       connected = false;
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) {
-        console.log('❌ Logged out. Delete the sessions/ folder and restart to pair again.');
+        console.log('❌ Logged out. To pair again: delete the sessions/ folder,');
+        console.log('   or on Railway/Heroku set RESET_SESSION=true (or change');
+        console.log('   SESSION_ID) in the variables and redeploy.');
         process.exit(1);
       }
-      console.log('🔄 Reconnecting...');
-      setTimeout(start, 3000);
+      // 515 (restartRequired) comes right AFTER a successful
+      // pairing — reconnect with the saved session to finish.
+      const registered = state.creds.registered || code === DisconnectReason.restartRequired;
+      if (!registered) {
+        console.log(`❌ Connection closed before pairing finished (${code ?? 'unknown'}).`);
+        console.log(code === 405
+          ? 'WhatsApp temporarily blocked pairing for this number — wait a few hours, then try once.'
+          : 'Delete the sessions/ folder (or set RESET_SESSION=true / change SESSION_ID on Railway) and restart to try again.');
+        process.exit(1);
+      }
+      if (restarting) return;
+      restarting = true;
+      console.log(code === DisconnectReason.restartRequired
+        ? '🔄 Pairing accepted — restarting connection…'
+        : '🔄 Reconnecting...');
+      try { sock.end(undefined); } catch { /* already closed */ }
+      setTimeout(() => start().catch((err) => console.error('Reconnect failed:', err.message)), 3000);
     }
   });
 
@@ -195,12 +285,21 @@ app.post('/api/pair', async (req, res) => {
   if (req.body?.token !== config.adminToken) return res.status(401).json({ error: 'Wrong admin token' });
   if (connected) return res.json({ error: 'Already connected' });
   const number = String(req.body?.number || '').replace(/\D/g, '');
-  if (!number) return res.status(400).json({ error: 'Enter a phone number' });
+  if (!validNumber(number)) {
+    return res.status(400).json({ error: 'Number must be digits only with country code, e.g. 9477XXXXXXX' });
+  }
+  if (pairingCode && pairingNumber === number) return res.json({ code: formatCode(pairingCode) });
+  pairingNumber = number;
+  pairingAttempts = 0;
   try {
-    pairingCode = await sock.requestPairingCode(number);
-    res.json({ code: pairingCode });
-  } catch {
-    res.status(500).json({ error: 'Could not get a pairing code. Try again.' });
+    // Never call requestPairingCode directly here: it must wait
+    // for the socket-ready (qr) moment, and repeat calls would
+    // invalidate the code already shown.
+    await maybeRequestPairingCode();
+    const code = await waitForCode();
+    res.json({ code: formatCode(code) });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not get a pairing code. Try again.' });
   }
 });
 app.listen(config.port, () => console.log(`🌐 Website: http://localhost:${config.port}`));

@@ -19,4 +19,11 @@ export const config = {
   port: Number(process.env.PORT || 3000),
   adminToken: process.env.ADMIN_TOKEN || '',
   timezone: process.env.TIMEZONE || 'Asia/Colombo',
+  // Session storage (see lib/session.js). On Railway, mount a
+  // volume and set SESSION_DIR to a folder inside it, e.g.
+  // /data/sessions. Change SESSION_ID, or set RESET_SESSION=true
+  // for one deploy, to pair again without deleting files by hand.
+  sessionDir: process.env.SESSION_DIR || 'sessions',
+  sessionId: process.env.SESSION_ID || '',
+  resetSession: /^(1|true|yes)$/i.test(process.env.RESET_SESSION || ''),
 };
