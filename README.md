@@ -1,9 +1,7 @@
-# WhatsApp MD Bot
+# ZYKI-MD-PUBLIC-BASE
 
 A simple single-bot WhatsApp Multi-Device bot built with [Baileys](https://github.com/WhiskeySockets/Baileys).
 Pairing-code login, about 50 basic commands, **no external APIs** — every command works locally or through WhatsApp itself.
-
-> Replace this banner with your own: put your image in `assets/banner.jpg` and link it here.
 
 ## Features
 
@@ -20,8 +18,8 @@ Pairing-code login, about 50 basic commands, **no external APIs** — every comm
 Requirements: Node.js 20+ (ffmpeg optional, only for `.tomp3`).
 
 ```bash
-git clone <your-repo-url>
-cd whatsapp-md-bot
+git clone https://github.com/zykiofc/ZYKI-MD-PUBLIC-BASE.git
+cd ZYKI-MD-PUBLIC-BASE
 npm install
 cp .env.example .env
 ```

@@ -11,18 +11,23 @@ Created by **ZYKI** — https://zyki.site · @zykiofc
 index.js            Bot start, pairing, message handler, simple website
 config.js           Settings from .env (bot name, owner, prefix...)
 lib/store.js        Saved settings (database/settings.json)
-plugins/commands.js All commands live here
+lib/helpers.js      Shared helpers (pick, uptime, mediaBuffer...)
+lib/loader.js       Auto-loads every file in plugins/
+plugins/            One file per command: menu.js, alive.js, dice.js...
 ```
 
 ## How a command works
 
-Every command is one object in the `commands` array in
-`plugins/commands.js`:
+Every command is one file in `plugins/`, named after the command.
+For example `plugins/dice.js`:
 
 ```js
-{ name: 'dice', category: 'Fun', desc: 'Roll a dice',
-  run: (c) => c.reply(`🎲 You rolled *${1 + Math.floor(Math.random() * 6)}*`) },
+export default { name: 'dice', category: 'Fun', desc: 'Roll a dice',
+  run: (c) => c.reply(`🎲 You rolled *${1 + Math.floor(Math.random() * 6)}*`) };
 ```
+
+`lib/loader.js` loads every `.js` file in `plugins/` automatically
+at startup, so there is no list to register your command in.
 
 | Field      | Meaning                                                        |
 |------------|----------------------------------------------------------------|
@@ -43,18 +48,24 @@ The menu builds itself from this list, so a new command shows up in
 Say you want `.hello` that greets the user by name, and
 `.shout hello` that replies in capital letters.
 
-Open `plugins/commands.js`, find the `commands` array, and add two
-lines anywhere inside it (for example under the Fun section):
+Create one file per command. First `plugins/hello.js`:
 
 ```js
-{ name: 'hello', category: 'Fun', desc: 'Say hello',
-  run: (c) => c.reply(`👋 Hello @${c.sender.split('@')[0]}!`) },
-{ name: 'shout', aliases: ['yell'], category: 'Fun', desc: 'Shout your text',
-  run: (c) => c.reply(c.text ? c.text.toUpperCase() + '!!!' : 'Give me some text.') },
+export default { name: 'hello', category: 'Fun', desc: 'Say hello',
+  run: (c) => c.reply(`👋 Hello @${c.sender.split('@')[0]}!`) };
+```
+
+Then `plugins/shout.js`:
+
+```js
+export default { name: 'shout', aliases: ['yell'], category: 'Fun', desc: 'Shout your text',
+  run: (c) => c.reply(c.text ? c.text.toUpperCase() + '!!!' : 'Give me some text.') };
 ```
 
 Save, restart the bot (`npm start`), and try `.hello` and
-`.shout good morning`. That is all — no registration anywhere else.
+`.shout good morning`. That is all — the loader picks the new files
+up automatically and they appear in `.menu`. To remove a command,
+delete its file.
 
 ## The context object `c`
 
@@ -74,6 +85,7 @@ message:
 | `c.quoted`  | The replied-to message `{ key, message }`, or `null`              |
 | `c.msg`     | Raw Baileys message object                                        |
 | `c.sock`    | Baileys socket — send anything, group actions, etc.               |
+| `c.commands`| All loaded commands (used by `.menu`)                             |
 
 Useful `c.sock` calls (from Baileys):
 
@@ -89,10 +101,13 @@ await c.sock.groupParticipantsUpdate(c.jid, [userJid], 'remove');   // kick ('ad
 If your command throws an error, the bot replies
 "❌ Something went wrong." and logs the error — it will not crash.
 
-## Helper functions already in commands.js
+## Helper functions in lib/helpers.js
 
-These are defined at the top of `plugins/commands.js`; use them in
-your commands or copy the pattern:
+Import the ones you need at the top of your plugin file:
+
+```js
+import { pick, mediaBuffer } from '../lib/helpers.js';
+```
 
 - `pick(array)` — random item from an array (jokes, quotes...)
 - `uptime()` — how long the bot has been running, as text
@@ -126,20 +141,20 @@ Just add flags to the command object; `index.js` checks them before
 your code runs:
 
 ```js
-// Only the owner (OWNER_NUMBERS in .env, or the bot number itself)
-{ name: 'secret', category: 'Owner', owner: true, desc: 'Owner only',
-  run: (c) => c.reply('🤫') },
+// plugins/secret.js — only the owner (OWNER_NUMBERS in .env, or the bot number itself)
+export default { name: 'secret', category: 'Owner', owner: true, desc: 'Owner only',
+  run: (c) => c.reply('🤫') };
 
-// Only inside groups
-{ name: 'members', category: 'Group', group: true, desc: 'Count members',
+// plugins/members.js — only inside groups
+export default { name: 'members', category: 'Group', group: true, desc: 'Count members',
   run: async (c) => {
     const meta = await c.sock.groupMetadata(c.jid);
     return c.reply(`👥 ${meta.participants.length} members`);
-  } },
+  } };
 
-// Only group admins (combine with group: true)
-{ name: 'pin', category: 'Group', group: true, admin: true, desc: 'Admins only',
-  run: (c) => c.reply('📌') },
+// plugins/pin.js — only group admins (combine with group: true)
+export default { name: 'pin', category: 'Group', group: true, admin: true, desc: 'Admins only',
+  run: (c) => c.reply('📌') };
 ```
 
 Note: for admin commands to actually do something (kick, delete,

@@ -10,7 +10,9 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import { config } from './config.js';
 import { store } from './lib/store.js';
-import { commands } from './plugins/commands.js';
+import { loadCommands } from './lib/loader.js';
+
+const commands = await loadCommands();
 
 const byName = new Map();
 for (const cmd of commands) {
@@ -88,7 +90,7 @@ async function handleMessage(msg) {
     : null;
 
   const ctx = {
-    sock, msg, jid, sender, isOwner: owner, isGroup, args,
+    sock, msg, jid, sender, isOwner: owner, isGroup, args, commands,
     text: args.join(' '), quoted,
     mentions: msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [],
     reply: (t) => reply(jid, msg, t),
