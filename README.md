@@ -68,6 +68,24 @@ Any host that runs Node.js 20+ works (VPS, Heroku, Railway, Render, Termux...).
 Set the same environment variables from `.env.example` on the host.
 Keep the `sessions/` folder persistent, or you will need to pair again after every restart.
 
+### Railway
+
+1. Deploy this repo and add the variables from `.env.example`
+   (`PHONE_NUMBER`, `OWNER_NUMBERS`, `ADMIN_TOKEN`, ...).
+2. Add a **Volume** to the service with mount path `/data`, and set
+   `SESSION_DIR=/data/sessions` — otherwise the session is wiped on
+   every redeploy and you must pair again.
+3. Open the service URL, enter your number + `ADMIN_TOKEN`, and pair
+   with the code shown.
+
+**Pair again / session stuck?** You cannot delete files on Railway,
+so use a variable instead — either one works:
+
+- Change `SESSION_ID` to a new value (e.g. `1` → `2`) and redeploy, or
+- Set `RESET_SESSION=true`, redeploy and pair, then **remove it**
+  (or set it to `false`) — if you leave it on, every restart deletes
+  the session again.
+
 ## Notes
 
 - Never share your `sessions/` folder or `.env` file — anyone with them can control your WhatsApp.
