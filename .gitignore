@@ -1,0 +1,7 @@
+node_modules/
+sessions/
+session/
+.env
+database/*.json
+cookies.txt
+*.log
